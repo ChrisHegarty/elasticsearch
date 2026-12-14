@@ -525,6 +525,32 @@ public class SearchContextStats implements SearchStats {
         return new ArrayList<>(values);
     }
 
+    @Override
+    public boolean readsSegmentOrdinals(FieldName field) {
+        String name = field.string();
+        boolean mapped = false;
+        for (SearchExecutionContext context : contexts) {
+            MappedFieldType fieldType = context.getFieldType(name);
+            if (fieldType == null) {
+                // No document of this shard holds a value, which counts as the null group like it does for any other way of reading
+                continue;
+            }
+            // The exact class: a subclass can read its values differently
+            if (fieldType.getClass() != KeywordFieldType.class || isExtractableMappedField(context, name) == false) {
+                return false;
+            }
+            KeywordFieldType keyword = (KeywordFieldType) fieldType;
+            if (keyword.hasDocValues() == false
+                || keyword.usesBinaryDocValues()
+                || keyword.preservesArrayOrder()
+                || keyword.emptyStringReadsAsNull()) {
+                return false;
+            }
+            mapped = true;
+        }
+        return mapped;
+    }
+
     /**
      * Whether document level security hides documents of this reader from the user. The terms of the index still include the
      * values of the hidden documents, which the user must not see, not even as the keys of counts that turn out to be zero.

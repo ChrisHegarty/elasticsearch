@@ -148,6 +148,16 @@ public interface SearchStats {
         return null;
     }
 
+    /**
+     * Whether the values of a {@code keyword} field are read, in every shard that maps it, from sorted set doc values through
+     * {@link org.elasticsearch.index.mapper.BlockLoader#ordinals}, so that a segment's values can be named by its ordinals. False
+     * when any shard reads them another way: from binary doc values like the columnar indices do, from {@code _source} or stored
+     * fields, with the array order preserved, or not at all.
+     */
+    default boolean readsSegmentOrdinals(FieldName field) {
+        return false;
+    }
+
     boolean canUseEqualityOnSyntheticSourceDelegate(FieldName name, String value);
 
     /**

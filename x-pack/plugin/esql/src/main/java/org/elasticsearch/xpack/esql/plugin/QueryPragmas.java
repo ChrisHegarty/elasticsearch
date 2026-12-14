@@ -135,6 +135,45 @@ public final class QueryPragmas implements Writeable {
      */
     public static final Setting<Integer> ROUNDTO_PUSHDOWN_THRESHOLD = Setting.intSetting("roundto_pushdown_threshold", -1, -1);
 
+    /** PROTOTYPE, benchmarking only. Lets a run flip a pragma default with {@code -D<name>=true|false} on the node's JVM. */
+    private static boolean sysPropDefault(String name, boolean defaultValue) {
+        String value = System.getProperty(name);
+        return value == null ? defaultValue : Boolean.parseBoolean(value);
+    }
+
+    /**
+     * Count {@code STATS COUNT(*) BY keyword} by the ordinals of each segment's doc values instead of loading and hashing the
+     * value of every document. See {@code ReplaceCountByKeywordWithSegmentOrdinals}. On by default.
+     */
+    public static final Setting<Boolean> SEGMENT_ORDINAL_COUNT = Setting.boolSetting(
+        "segment_ordinal_count",
+        sysPropDefault("es.esql.segment_ordinal_count", true)
+    );
+
+    /**
+     * PROTOTYPE. A value above 0 counts {@code STATS COUNT(*) BY keyword} by hash and keeps only the top that many groups.
+     * Only right when the query's index has one shard on one node, which the caller asserts by setting it.
+     */
+    public static final Setting<Integer> HASH_COUNT_TOP_N = Setting.intSetting("hash_count_top_n", 0, 0);
+
+    /**
+     * PROTOTYPE. When the coordinator finds {@code COUNT(*) BY keyword | SORT count DESC | LIMIT n} and the query reads a single
+     * shard on a single cluster, tell the data node to count by hash and keep the top {@code n}.
+     */
+    public static final Setting<Boolean> HASH_COUNT_PUSHDOWN = Setting.boolSetting(
+        "hash_count_pushdown",
+        sysPropDefault("es.esql.hash_count_pushdown", false)
+    );
+
+    /** PROTOTYPE. Set by the coordinator from the {@code LIMIT} it found, read when a request goes to a data node. */
+    public static final Setting<Integer> HASH_COUNT_HINT = Setting.intSetting("hash_count_hint", 0, 0);
+
+    /** PROTOTYPE. Keep the pages of a hash count so that any value can be named. */
+    public static final Setting<Boolean> HASH_COUNT_RETAIN = Setting.boolSetting("hash_count_retain", false);
+
+    /** PROTOTYPE. With {@code hash_count_retain}, fall back to the regular aggregation above this many cells to count exactly. */
+    public static final Setting<Integer> HASH_COUNT_MAX_HOT_CELLS = Setting.intSetting("hash_count_max_hot_cells", 65536, 1);
+
     /**
      * Query-level override for the maximum number of keyword sort fields allowed when pushing TopN to Lucene.
      * Defaults to {@code -1}, meaning the cluster-level setting {@link PlannerSettings#MAX_KEYWORD_SORT_FIELDS} is used.
@@ -309,6 +348,12 @@ public final class QueryPragmas implements Writeable {
         FOLD_LIMIT,
         FIELD_EXTRACT_PREFERENCE,
         ROUNDTO_PUSHDOWN_THRESHOLD,
+        SEGMENT_ORDINAL_COUNT,
+        HASH_COUNT_TOP_N,
+        HASH_COUNT_RETAIN,
+        HASH_COUNT_PUSHDOWN,
+        HASH_COUNT_HINT,
+        HASH_COUNT_MAX_HOT_CELLS,
         MAX_KEYWORD_SORT_FIELDS,
         EXTERNAL_DISTRIBUTION,
         IN_SUBQUERY_HASH_JOIN_THRESHOLD,
@@ -501,6 +546,42 @@ public final class QueryPragmas implements Writeable {
 
     public int roundToPushDownThreshold() {
         return ROUNDTO_PUSHDOWN_THRESHOLD.get(settings);
+    }
+
+    public boolean hashCountPushdown() {
+        return HASH_COUNT_PUSHDOWN.get(settings);
+    }
+
+    public int hashCountHint() {
+        return HASH_COUNT_HINT.get(settings);
+    }
+
+    /** These pragmas plus the settings of the hash count the data node runs. */
+    public QueryPragmas withHashCount(int hint, int topN, boolean retain) {
+        return new QueryPragmas(
+            Settings.builder()
+                .put(settings)
+                .put(HASH_COUNT_HINT.getKey(), hint)
+                .put(HASH_COUNT_TOP_N.getKey(), topN)
+                .put(HASH_COUNT_RETAIN.getKey(), retain)
+                .build()
+        );
+    }
+
+    public int hashCountMaxHotCells() {
+        return HASH_COUNT_MAX_HOT_CELLS.get(settings);
+    }
+
+    public boolean hashCountRetain() {
+        return HASH_COUNT_RETAIN.get(settings);
+    }
+
+    public int hashCountTopN() {
+        return HASH_COUNT_TOP_N.get(settings);
+    }
+
+    public boolean segmentOrdinalCount() {
+        return SEGMENT_ORDINAL_COUNT.get(settings);
     }
 
     public int maxKeywordSortFields() {

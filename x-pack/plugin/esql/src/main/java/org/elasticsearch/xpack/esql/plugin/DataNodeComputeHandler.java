@@ -292,10 +292,15 @@ final class DataNodeComputeHandler implements TransportRequestHandler<DataNodeRe
                                 .equals(connection.getNode().getId());
                             boolean enableReduceNodeLateMaterialization = EsqlCapabilities.Cap.ENABLE_REDUCE_NODE_LATE_MATERIALIZATION
                                 .isEnabled();
+                            // PROTOTYPE: one shard in the cluster, so this data node sees every row of the query
+                            final int hashCountHint = queryPragmas.hashCountHint();
+                            final Configuration requestConfiguration = hashCountHint > 0 && targetShardCount() == 1
+                                ? configuration.withPragmas(queryPragmas.withHashCount(hashCountHint, hashCountHint, true))
+                                : configuration;
                             var dataNodeRequest = new DataNodeRequest(
                                 childSessionId,
                                 computeService.queryId(parentTask),
-                                configuration,
+                                requestConfiguration,
                                 clusterAlias,
                                 shards,
                                 aliasFilters,

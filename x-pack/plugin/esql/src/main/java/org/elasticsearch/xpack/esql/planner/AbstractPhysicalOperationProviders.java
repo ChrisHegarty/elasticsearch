@@ -49,6 +49,7 @@ import org.elasticsearch.xpack.esql.plan.physical.FieldExtractExec;
 import org.elasticsearch.xpack.esql.plan.physical.PhysicalPlan;
 import org.elasticsearch.xpack.esql.plan.physical.ProjectExec;
 import org.elasticsearch.xpack.esql.plan.physical.ReadDimsExec;
+import org.elasticsearch.xpack.esql.plan.physical.SegmentOrdinalCountExec;
 import org.elasticsearch.xpack.esql.plan.physical.TimeSeriesAggregateExec;
 import org.elasticsearch.xpack.esql.plan.physical.TopNExec;
 import org.elasticsearch.xpack.esql.planner.LocalExecutionPlanner.LocalExecutionPlannerContext;
@@ -218,6 +219,9 @@ public abstract class AbstractPhysicalOperationProviders {
                     aggregationBatchSize,
                     parallelConfig
                 );
+            } else if (aggregateExec instanceof SegmentOrdinalCountExec) {
+                // The grouping field is not loaded, the operator counts the ordinals of each segment
+                operatorFactory = segmentOrdinalCountOperatorFactory(source, aggregateExec, groupSpecs.get(0).attribute, context);
             } else {
                 QueryPragmas pragmas = context.queryPragmas();
                 var builder = new HashAggregationOperator.Builder().groups(groupSpecs.stream().map(GroupSpec::toHashGroupSpec).toList())
@@ -237,6 +241,25 @@ public abstract class AbstractPhysicalOperationProviders {
                     builder.topAggregation(topAggregation);
                 }
                 operatorFactory = builder.build();
+                if (context.queryPragmas().hashCountTopN() > 0
+                    && aggregatorMode == AggregatorMode.INITIAL
+                    && groupSpecs.size() == 1
+                    && groupSpecs.get(0).channel() != null
+                    && groupSpecs.get(0).elementType() == ElementType.BYTES_REF
+                    && org.elasticsearch.xpack.esql.optimizer.rules.physical.local.PushCountQueryAndTagsToSource.isPushableGroupedCount(
+                        aggregateExec.aggregates(),
+                        aggregateExec.groupings()
+                    )
+                    && Alias.unwrap(aggregateExec.aggregates().getFirst()) instanceof Count) {
+                    // PROTOTYPE, see HashCountTopNOperator. The regular aggregation is its way back.
+                    operatorFactory = new org.elasticsearch.compute.operator.HashCountTopNOperator.Factory(
+                        groupSpecs.get(0).channel(),
+                        pragmas.hashCountTopN(),
+                        pragmas.hashCountRetain(),
+                        pragmas.hashCountMaxHotCells(),
+                        operatorFactory
+                    );
+                }
             }
         }
         if (operatorFactory != null) {
@@ -539,6 +562,16 @@ public abstract class AbstractPhysicalOperationProviders {
             aggregatorIndex++;
         }
         return null;
+    }
+
+    /** Counts the groups of a {@link SegmentOrdinalCountExec} from the doc values of each segment. */
+    public Operator.OperatorFactory segmentOrdinalCountOperatorFactory(
+        PhysicalOperation source,
+        AggregateExec aggregateExec,
+        Attribute groupAttribute,
+        LocalExecutionPlannerContext context
+    ) {
+        throw new UnsupportedOperationException("segment ordinal count is not supported here");
     }
 
     public abstract Operator.OperatorFactory timeSeriesAggregatorOperatorFactory(

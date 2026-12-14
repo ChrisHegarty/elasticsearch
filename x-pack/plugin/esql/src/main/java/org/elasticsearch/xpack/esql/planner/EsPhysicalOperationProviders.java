@@ -33,6 +33,7 @@ import org.elasticsearch.compute.lucene.read.ValuesSourceReaderOperator;
 import org.elasticsearch.compute.operator.DriverContext;
 import org.elasticsearch.compute.operator.HashAggregationOperator;
 import org.elasticsearch.compute.operator.Operator;
+import org.elasticsearch.compute.operator.SegmentOrdinalCountOperator;
 import org.elasticsearch.compute.operator.SourceOperator;
 import org.elasticsearch.compute.operator.TimeSeriesAggregationOperator;
 import org.elasticsearch.compute.querydsl.query.QueryWarnings;
@@ -95,6 +96,7 @@ import org.elasticsearch.xpack.esql.expression.function.scalar.EsqlScalarFunctio
 import org.elasticsearch.xpack.esql.expression.function.scalar.convert.AbstractConvertFunction;
 import org.elasticsearch.xpack.esql.plan.logical.UnmappedFieldsAttribute;
 import org.elasticsearch.xpack.esql.plan.logical.UnmappedFieldsPattern;
+import org.elasticsearch.xpack.esql.plan.physical.AggregateExec;
 import org.elasticsearch.xpack.esql.plan.physical.EsQueryExec;
 import org.elasticsearch.xpack.esql.plan.physical.EsQueryExec.Sort;
 import org.elasticsearch.xpack.esql.plan.physical.EstimatesRowSize;
@@ -838,6 +840,32 @@ public class EsPhysicalOperationProviders extends AbstractPhysicalOperationProvi
             context.queryPragmas().minDocsPerSlice(LuceneSliceQueue.MIN_DOCS_PER_SLICE),
             singleValueQueryWarnings
         );
+    }
+
+    @Override
+    public Operator.OperatorFactory segmentOrdinalCountOperatorFactory(
+        LocalExecutionPlanner.PhysicalOperation source,
+        AggregateExec aggregateExec,
+        Attribute groupAttribute,
+        LocalExecutionPlannerContext context
+    ) {
+        var sourceAttribute = FieldExtractExec.extractSourceAttributesFrom(aggregateExec.child());
+        int docChannel = source.layout.get(sourceAttribute.id()).channel();
+        IndexedByShardId<ValuesSourceReaderOperator.ShardContext> readers = shardContexts.map(
+            s -> new ValuesSourceReaderOperator.ShardContext(
+                s.searcher().getIndexReader(),
+                s::newSourceLoader,
+                s.storedFieldsSequentialProportion()
+            )
+        );
+        ValuesSourceReaderOperator.BuildLoader buildLoader = (driverContext, shard) -> blockLoaderAndConverter(
+            driverContext,
+            shard,
+            groupAttribute,
+            MappedFieldType.FieldExtractPreference.NONE,
+            null
+        );
+        return new SegmentOrdinalCountOperator.Factory(readers, buildLoader, groupAttribute.name(), docChannel);
     }
 
     @Override

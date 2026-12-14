@@ -108,7 +108,7 @@ public class PushCountByKeywordToSource extends PhysicalOptimizerRules.Parameter
      * Whether the field is a mapped {@code keyword}, the same in every index: not one that is read from {@code _source} where it
      * is not mapped, converted from the types of many indices, or computed while loading another field.
      */
-    private static boolean isPlainKeyword(FieldAttribute field) {
+    static boolean isPlainKeyword(FieldAttribute field) {
         Class<? extends EsField> fieldClass = field.field().getClass();
         return field.dataType() == DataType.KEYWORD && (fieldClass == EsField.class || fieldClass == KeywordEsField.class);
     }
