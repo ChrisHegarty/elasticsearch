@@ -59,7 +59,7 @@ public final class HashCountTopNHint {
             return 0;
         }
         long limit = ((Number) topN.limit().fold(foldContext)).longValue();
-        if (limit < 1 || limit > 1024) {
+        if (limit < 1 || limit > 128) {
             return 0;
         }
         PhysicalPlan child = topN.child();

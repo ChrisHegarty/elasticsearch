@@ -130,9 +130,10 @@ public final class HashCountTopNOperator implements Operator {
         final SubscribableListener<Void> sketchesMerged = new SubscribableListener<>();
         volatile Round firstRound;
         final AtomicInteger sampled = new AtomicInteger();
+        /** How many of the drivers arrived at the sample because their input ended. */
+        final AtomicInteger sampleEnded = new AtomicInteger();
         final SubscribableListener<Void> sampleDecided = new SubscribableListener<>();
         volatile boolean regularAggregation;
-        int[] sampleSketch; // guarded by this
         // Guarded by this.
         final Map<Long, byte[]> names = new HashMap<>();
         Map<Long, long[]> exact = new HashMap<>();
@@ -154,7 +155,8 @@ public final class HashCountTopNOperator implements Operator {
     private boolean sampleSettled;
     private boolean finishRequested;
 
-    private final int[] sketch = new int[SKETCH_CELLS];
+    /** Allocated by the first row, so that a driver without input does not pay for it. */
+    private int[] sketch;
     private long[] hashes = new long[8 * 1024];
     private int rows;
     private long nullCount;
@@ -241,39 +243,55 @@ public final class HashCountTopNOperator implements Operator {
         }
     }
 
-    /** This driver has read its sample, or all it has. Add its sketch to the sample sketch, the last driver decides. */
+    /**
+     * This driver has read its sample, or all it has. The last driver to arrive decides. When every driver's whole input fit in its
+     * sample, the input is small and the fixed cost of the sketches (allocating, merging and scanning a million cells per driver)
+     * is more than counting it the regular way, so it does not even merge them.
+     */
     private void arriveAtSample() {
         if (sampling == false || sampleArrived) {
             return;
         }
         sampleArrived = true;
-        synchronized (shared) {
-            if (shared.sampleSketch == null) {
-                shared.sampleSketch = new int[SKETCH_CELLS];
-            }
-            int[] merged = shared.sampleSketch;
-            for (int i = 0; i < merged.length; i++) {
-                merged[i] += sketch[i];
-            }
+        if (finishRequested) {
+            shared.sampleEnded.incrementAndGet();
         }
         if (shared.sampled.incrementAndGet() == shared.registered.get()) {
+            // Every driver has arrived and none reads input until the decision is made, so the sketches are stable
+            // Drivers whose input ended inside the sample read less than SAMPLE_ROWS rows. When fewer than half of the drivers have
+            // more than that, the input is small or sits in a few slices, and the regular aggregation is cheaper than the rounds.
+            int registered = shared.registered.get();
+            boolean small = (registered - shared.sampleEnded.get()) * 2 < registered;
             int[] top = new int[topN];
-            for (int c : shared.sampleSketch) {
-                if (c > top[0]) {
-                    top[0] = c;
-                    for (int i = 0; i + 1 < topN && top[i] > top[i + 1]; i++) {
-                        int t = top[i];
-                        top[i] = top[i + 1];
-                        top[i + 1] = t;
+            if (small == false) {
+                int[] merged = new int[SKETCH_CELLS];
+                for (HashCountTopNOperator driver : shared.drivers) {
+                    int[] other = driver.sketch;
+                    if (other == null) {
+                        continue;
+                    }
+                    for (int i = 0; i < merged.length; i++) {
+                        merged[i] += other[i];
+                    }
+                }
+                for (int c : merged) {
+                    if (c > top[0]) {
+                        top[0] = c;
+                        for (int i = 0; i + 1 < topN && top[i] > top[i + 1]; i++) {
+                            int t = top[i];
+                            top[i] = top[i + 1];
+                            top[i + 1] = t;
+                        }
                     }
                 }
             }
-            shared.regularAggregation = top[0] < SKEW_MIN;
+            shared.regularAggregation = small || top[0] < SKEW_MIN;
             logger.info(
-                "hash count sample: [{}] of the [{}]th largest cell, {}",
+                "hash count sample: [{}] of the [{}]th largest cell, {}{}",
                 top[0],
                 topN,
-                shared.regularAggregation ? "regular aggregation" : "counting by hash"
+                shared.regularAggregation ? "regular aggregation" : "counting by hash",
+                small ? " (small input or few slices)" : ""
             );
             shared.sampleDecided.onResponse(null);
         }
@@ -297,6 +315,9 @@ public final class HashCountTopNOperator implements Operator {
                 retained.add(page);
                 retainedStart.add(rows);
                 keep = true;
+            }
+            if (this.sketch == null) {
+                this.sketch = new int[SKETCH_CELLS];
             }
             final int[] sketch = this.sketch;
             for (int p = 0; p < positions; p++) {
@@ -368,9 +389,11 @@ public final class HashCountTopNOperator implements Operator {
         }
         stage = Stage.WAIT_SKETCHES;
         synchronized (shared) {
-            int[] merged = shared.sketch;
-            for (int i = 0; i < merged.length; i++) {
-                merged[i] += sketch[i];
+            if (sketch != null) {
+                int[] merged = shared.sketch;
+                for (int i = 0; i < merged.length; i++) {
+                    merged[i] += sketch[i];
+                }
             }
             for (int i = 0; i < CAPTURE_SLOTS; i++) {
                 if (capturedValues[i] != null) {
