@@ -141,7 +141,9 @@ public class TranslogWriter extends BaseTranslogReader implements Closeable {
         this.tragedy = tragedy;
         this.operationListener = operationListener;
         this.operationAsserter = operationAsserter;
-        this.fsync = fsync;
+        // HACK(no-translog-experiment): force-disable translog fsync to measure its cost in isolation.
+        // Not for production use — this removes translog's durability guarantee entirely.
+        this.fsync = false;
         this.lastModifiedTimeCache = new LastModifiedTimeCache(-1, -1, -1);
     }
 
@@ -625,6 +627,12 @@ public class TranslogWriter extends BaseTranslogReader implements Closeable {
             assert writeLock.isHeldByCurrentThread();
             final int length = toWrite.length();
             if (length == 0) {
+                return;
+            }
+            // HACK(no-translog-experiment): skip the actual disk write entirely — measuring translog's
+            // write cost in isolation. toWrite is still drained/released above via try-with-resources,
+            // so refcounting and buffer reuse stay correct; only the real channel I/O is skipped.
+            if (true) {
                 return;
             }
             ByteBuffer ioBuffer = diskIoBufferPool.maybeGetDirectIOBuffer();
